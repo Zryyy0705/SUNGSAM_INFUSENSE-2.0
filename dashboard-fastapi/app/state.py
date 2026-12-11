@@ -1,6 +1,7 @@
 """State bed, validasi payload, status UI, episode alarm, dan konfirmasi command (spes Bab 9, 11, 12)."""
-import json, threading, time
+import csv, json, re, threading, time
 from collections import deque
+from datetime import datetime
 from . import config, db
 
 DIAG = {
@@ -39,6 +40,9 @@ FIELDS = {
     "t_habis_menit": NUMN, "fluid_total_ml": NUM, "diagnosis": STR, "severity": STR, "acked": BOOL,
     "alarm_umur_s": INT, "relay": BOOL, "ir_ok": BOOL, "hx711_ok": BOOL, "fitur": "obj",
 }
+# Baris RAW konsol firmware (src/sensing/sensing.cpp), dikirim lewat topik .../bed/N/debug
+RAW_RE = re.compile(r"RAW adc=(-?\d+)\.\.(-?\d+) base=(-?[\d.]+) thr=\+(\d+) tetes/s=(\d+) \| "
+                    r"hx_raw=(-?\d+) berat=(-?[\d.]+)g hx=(\S+)")
 FEATURES = ["drip_interval_mean", "drip_interval_cv", "drip_count", "flow_drip",
             "weight_slope", "flow_ratio", "weight_remaining"]
 
@@ -87,6 +91,8 @@ class Store:
         self.changed = None                 # callback notifikasi ke websocket
         self.sim_command = None             # diisi oleh sim.py
         self.history = deque(maxlen=3000)   # fitur model untuk grafik (memori)
+        self.console = deque(maxlen=400)    # (waktu, baris) dari topik debug (konsol alat)
+        self.raw = deque(maxlen=180)        # baris RAW terurai, 1 per detik (~3 menit)
 
     # ---------------- util ----------------
     def settings(self):
@@ -183,6 +189,58 @@ class Store:
             self._episodes(b, prev, p, now)
             self._confirm(b, p, now, s)
         self._notify()
+
+    def on_debug(self, n, line, topic=""):
+        """Baris konsol alat (balasan perintah cli, RAW tiap 1 s, STATUS, EVT). Disimpan ke CSV + memori."""
+        if n not in self.beds:
+            self._diag(f"Debug dari bed tidak dikenal: {n}", topic); return
+        now = time.time()
+        line = line.strip()
+        self._log_console(line, now)
+        with self.lock:
+            self.console.append((now, line))
+            m = RAW_RE.match(line)
+            if m:
+                a0, a1, base, thr, dps, hxr, w, hx = m.groups()
+                self.raw.append({"t": now, "adc_min": int(a0), "adc_max": int(a1), "base": float(base),
+                                 "thr": int(thr), "tetes_s": int(dps), "hx_raw": int(hxr), "berat_g": float(w),
+                                 "hx_ok": hx == "ok"})
+
+    def note_console(self, line):
+        """Baris yang dikirim dashboard (mis. '>>> r') ikut tercatat di konsol & CSV."""
+        now = time.time()
+        self._log_console(line, now)
+        with self.lock:
+            self.console.append((now, line))
+
+    def _log_console(self, line, now):
+        try:
+            config.LOG_DIR.mkdir(parents=True, exist_ok=True)
+            path = config.LOG_DIR / f"console_live_{datetime.now():%Y%m%d}.csv"
+            new = not path.exists()
+            with open(path, "a", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                if new:
+                    w.writerow(["waktu", "epoch", "baris"])
+                w.writerow([datetime.fromtimestamp(now).isoformat(timespec="milliseconds"), f"{now:.3f}", line])
+        except OSError:
+            pass  # log gagal tidak boleh menghentikan dashboard
+
+    def console_view(self, limit=40):
+        with self.lock:
+            return list(self.console)[-limit:], list(self.raw)
+
+    def send_cli(self, n, cmd, user):
+        """Perintah konsol jarak jauh: {"cli": cmd} ke topik cmd, dijalankan ESP32 seperti perintah Serial."""
+        s = self.settings()
+        if int(s.get("mode_simulasi", 0)):
+            return False, "Konsol hanya untuk mode Live (alat asli)."
+        if not self.publish or not self.broker_connected:
+            return False, "Broker terputus."
+        self.publish(f"{config.TOPIC_PREFIX}/infus/bed/{n}/cmd", json.dumps({"cli": cmd}))
+        self.note_console(f">>> {cmd}")
+        db.audit(user, "cmd_cli", f"bed {n} {cmd}")
+        return True, "Terkirim. Balasan muncul di log konsol."
 
     def on_eskalasi(self, raw, topic):
         try:
@@ -327,7 +385,8 @@ class Store:
         with self.lock:
             views = [self.bed_view(self.beds[n], now, s) for n in (beds or config.BEDS)]
         return {"now": now, "broker": {"connected": self.broker_connected, "last": self.broker_last},
-                "beds": views, "settings": {"timeout_telemetri_s": s["timeout_telemetri_s"]}}
+                "beds": views, "settings": {"timeout_telemetri_s": s["timeout_telemetri_s"],
+                                            "ruang": s.get("ruang") or config.DEFAULT_SETTINGS["ruang"]}}
 
     # ---------------- outbound command ----------------
     def send(self, n, kind, user, value=None):

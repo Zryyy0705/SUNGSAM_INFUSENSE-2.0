@@ -1,4 +1,4 @@
-"""Klien MQTT: subscribe data/status/eskalasi, publish cmd (non-retain). Reconnect otomatis dengan backoff."""
+"""Klien MQTT: subscribe data/status/eskalasi/debug, publish cmd (non-retain). Reconnect otomatis dengan backoff."""
 import logging
 import paho.mqtt.client as mqtt
 from . import config
@@ -12,7 +12,8 @@ def _on_connect(c, u, flags, rc, props=None):
     ok = (rc == 0) if isinstance(rc, int) else not rc.is_failure
     store.broker_connected = ok
     if ok:
-        c.subscribe([(f"{P}/infus/bed/+/data", 0), (f"{P}/infus/bed/+/status", 0), (f"{P}/infus/eskalasi", 0)])
+        c.subscribe([(f"{P}/infus/bed/+/data", 0), (f"{P}/infus/bed/+/status", 0), (f"{P}/infus/eskalasi", 0),
+                     (f"{P}/infus/bed/+/debug", 0)])
         log.info("MQTT terhubung")
     store._notify()
 
@@ -38,6 +39,8 @@ def _on_message(c, u, m):
                 store.on_data(n, raw, m.topic)
             elif parts[-1] == "status":
                 store.on_status(n, raw, m.topic)
+            elif parts[-1] == "debug":
+                store.on_debug(n, raw, m.topic)
     except Exception as e:  # satu pesan rusak tidak boleh menghentikan dashboard
         log.exception("error memproses pesan")
         store._diag(f"Exception: {e}", m.topic)

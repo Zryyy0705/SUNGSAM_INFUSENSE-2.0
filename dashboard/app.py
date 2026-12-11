@@ -10,6 +10,11 @@ rekaman asli dengan model yang sama (ml/export/model.h).
 from __future__ import annotations
 
 import hashlib
+import io
+import math
+import random
+import struct
+import wave
 import time
 from datetime import datetime
 
@@ -70,6 +75,7 @@ h1,h2,h3{color:var(--ocean)!important;font-weight:800!important;letter-spacing:-
 [data-testid="stMetricLabel"]{color:var(--muted)}
 .stButton>button{border-radius:999px;font-weight:700}
 .stButton>button[kind="primary"]{background:var(--teal);border-color:var(--teal)}
+[data-testid="stAudio"]{position:absolute!important;width:1px!important;height:1px!important;opacity:0!important;overflow:hidden!important}
 </style>
 """
 st.markdown(CSS, unsafe_allow_html=True)
@@ -213,6 +219,67 @@ def history_df(v):
     df["jam"] = pd.to_datetime(df["waktu"], unit="s", utc=True).dt.tz_convert("Asia/Jakarta").dt.tz_localize(None)
     df["label"] = df["diagnosis"].map(lambda d: core.diag_info(d)[1])
     return df
+
+
+# ---------------- notifikasi pos perawat ----------------
+def beep_wav(n: int, freq: int = 2200, on_s: float = 0.18, off_s: float = 0.12) -> bytes:
+    """WAV pendek berisi n bunyi bip. Sedikit jeda acak di akhir supaya elemen audio selalu dibuat ulang."""
+    rate = 16000
+    frames = bytearray()
+    for _ in range(n):
+        for i in range(int(rate * on_s)):
+            frames += struct.pack("<h", int(9000 * math.sin(2 * math.pi * freq * i / rate)))
+        frames += b"\x00\x00" * int(rate * off_s)
+    frames += b"\x00\x00" * random.randint(1, 400)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(bytes(frames))
+    return buf.getvalue()
+
+
+SOUND_EVERY_S = {"BAHAYA": 4, "WASPADA": 12}   # BAHAYA berulang lebih rapat
+SOUND_BEEPS = {"BAHAYA": 3, "WASPADA": 1}
+
+
+@st.fragment(run_every=2)
+def nurse_alert():
+    """Notifikasi pos perawat: toast saat kondisi berubah + bunyi di browser selama alarm belum di-ack.
+    Hanya menampilkan keputusan alat (diagnosis/severity dari MQTT); dashboard tidak membuat alarm sendiri."""
+    ss = st.session_state
+    v = hub.view()
+    p = v["last"]
+    ruang = v["setup"].get("ruang", "Ruang")
+    now = time.time()
+    if p is None:
+        return
+    if not v["online"]:
+        if ss.get("nurse_key") != "OFFLINE":
+            st.toast(f"📡 {ruang} · Bed {core.BED_ID}: alat offline, data tidak masuk lebih dari "
+                     f"{core.OFFLINE_AFTER_S} s. Alarm di alat tetap berjalan.", icon="⚠️")
+            ss.nurse_key = "OFFLINE"
+        return
+    sev = p.get("severity")
+    if sev == "NORMAL":
+        if ss.get("nurse_key") not in (None, "NORMAL"):
+            st.toast(f"✅ {ruang} · Bed {core.BED_ID}: kondisi kembali normal.")
+        ss.nurse_key = "NORMAL"
+        return
+    label = core.diag_info(p["diagnosis"])[1]
+    key = f'{p["diagnosis"]}|{sev}'
+    if ss.get("nurse_key") != key:
+        sejak = datetime.fromtimestamp(now - (p.get("alarm_umur_s") or 0)).strftime("%H:%M:%S")
+        st.toast(f"🔔 {ruang} · Bed {core.BED_ID}: {label} ({sev}) sejak {sejak}. Segera periksa pasien.",
+                 icon="🚨" if sev == "BAHAYA" else "⚠️")
+        ss.nurse_key = key
+        ss.nurse_last_beep = 0
+    if p.get("acked") or not ss.get("sound_on"):
+        return
+    if now - ss.get("nurse_last_beep", 0) >= SOUND_EVERY_S.get(sev, 12):
+        ss.nurse_last_beep = now
+        st.audio(beep_wav(SOUND_BEEPS.get(sev, 1)), format="audio/wav", autoplay=True)
 
 
 # ---------------- halaman ----------------
@@ -366,6 +433,11 @@ def page_setup():
             (st.success if ok else st.error)(msg)
         st.write("")
         command_buttons(v, "setup")
+    st.markdown("**Nama ruang** (dipakai di notifikasi pos perawat)")
+    r = st.text_input("Nama ruang", s.get("ruang", ""), label_visibility="collapsed")
+    if r.strip() and r.strip() != s.get("ruang"):
+        hub.setup["ruang"] = r.strip()
+        st.toast(f"Nama ruang: {r.strip()}")
     st.caption("Target hanya dipakai untuk tampilan dan perbandingan laju; model tidak memakai target sebagai input.")
 
 
@@ -494,9 +566,16 @@ with st.sidebar:
     st.divider()
     st.caption(f"Bed {core.BED_ID} · alat InfuSense 2.0 (ESP32 + sensor tetes IR + load cell)")
     st.caption("Mode: " + ("SIMULASI" if hub.mode == "sim" else "LIVE"))
+    snd = st.toggle("🔊 Suara alarm pos perawat", value=st.session_state.get("sound_on", False),
+                    help="Browser hanya mengizinkan suara setelah diaktifkan oleh pengguna. "
+                         "BAHAYA: 3 bip tiap 4 s, WASPADA: 1 bip tiap 12 s, berhenti saat di-ack.")
+    if snd and not st.session_state.get("sound_on"):
+        st.audio(beep_wav(1), format="audio/wav", autoplay=True)   # bunyi uji = izin autoplay
+    st.session_state.sound_on = snd
     if st.button("Keluar", width="stretch"):
         del st.session_state["user"]
         st.rerun()
 
+nurse_alert()
 st.markdown(f"## {page}")
 PAGES[page]()

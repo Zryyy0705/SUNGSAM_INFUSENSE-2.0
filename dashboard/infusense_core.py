@@ -166,7 +166,7 @@ class Hub:
         self.broker_ok = False
         self.broker_err = ""
         self.log_enabled = log
-        self.setup = {"pasien": "PSN-PROTO-01", "cairan": "Air (prototipe)", "kapasitas_ml": 600,
+        self.setup = {"ruang": "Ruang Rawat Inap 1", "pasien": "PSN-PROTO-01", "cairan": "Air (prototipe)", "kapasitas_ml": 600,
                       "target_ml_jam": 60}
         self.model = None
         try:
@@ -266,6 +266,7 @@ class Hub:
         return info.rc == 0, ("Terkirim. Balasan muncul di bawah." if info.rc == 0 else f"Gagal kirim (rc={info.rc}).")
 
     def ingest_debug(self, line: str, now: float):
+        self._log_console(line, now)
         with self.lock:
             self.console.append((now, line))
             m = RAW_RE.match(line)
@@ -274,6 +275,22 @@ class Hub:
                 self.raw.append({"waktu": now, "adc_min": int(a0), "adc_max": int(a1), "base": float(base),
                                  "thr": int(thr), "tetes_s": int(dps), "hx_raw": int(hxr), "berat_g": float(w),
                                  "hx_ok": hx == "ok"})
+
+    def _log_console(self, line: str, now: float):
+        """Simpan setiap baris konsol (RAW/EVT/STATUS/balasan cli) ke logs/console_live_YYYYMMDD.csv."""
+        if not self.log_enabled:
+            return
+        try:
+            LOG_DIR.mkdir(parents=True, exist_ok=True)
+            path = LOG_DIR / f"console_live_{datetime.now():%Y%m%d}.csv"
+            new = not path.exists()
+            with open(path, "a", newline="", encoding="utf-8") as f:
+                w = csv.writer(f)
+                if new:
+                    w.writerow(["waktu", "epoch", "baris"])
+                w.writerow([datetime.fromtimestamp(now).isoformat(timespec="milliseconds"), f"{now:.3f}", line])
+        except OSError:
+            pass  # log gagal tidak boleh menghentikan dashboard
 
     def console_view(self):
         with self.lock:

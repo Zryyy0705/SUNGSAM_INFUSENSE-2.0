@@ -41,16 +41,81 @@ const PRI = {kritis: 0, waspada: 1, offline: 2, invalid: 2, unknown: 2, normal: 
 function openWS() {
   closeWS();
   WS = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
-  WS.onmessage = e => { SNAP = JSON.parse(e.data); if (page?.update) page.update(SNAP); };
+  WS.onmessage = e => { SNAP = JSON.parse(e.data); nurseAlert(SNAP); if (page?.update) page.update(SNAP); };
   WS.onclose = ev => { if (ME && ev.code !== 4401) setTimeout(openWS, 1500); };
 }
 function closeWS() { if (WS) { WS.onclose = null; WS.close(); WS = null; } }
+
+/* ---------------- notifikasi pos perawat + suara (meneruskan keputusan alat, tidak membuat alarm) ---------------- */
+const SND = {on: false, ctx: null, last: 0};
+try { SND.on = localStorage.getItem("infusense_sound") === "1"; } catch {}
+const SOUND_EVERY = {BAHAYA: 4, WASPADA: 12}, SOUND_BEEPS = {BAHAYA: 3, WASPADA: 1};
+let NKEY = null;
+function audioCtx() {
+  if (!SND.ctx) { const C = window.AudioContext || window.webkitAudioContext; if (!C) return null; try { SND.ctx = new C(); } catch { return null; } }
+  if (SND.ctx.state === "suspended") SND.ctx.resume().then(sndLabel).catch(() => {});
+  return SND.ctx;
+}
+function beep(n) {
+  const ctx = audioCtx(); if (!ctx || ctx.state !== "running") return false;
+  const t0 = ctx.currentTime + 0.02;
+  for (let i = 0; i < n; i++) {
+    const o = ctx.createOscillator(), g = ctx.createGain(), t = t0 + i * 0.3;
+    o.type = "square"; o.frequency.value = 2200;
+    g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(0.12, t + 0.01);
+    g.gain.setValueAtTime(0.12, t + 0.17); g.gain.linearRampToValueAtTime(0, t + 0.19);
+    o.connect(g).connect(ctx.destination); o.start(t); o.stop(t + 0.2);
+  }
+  return true;
+}
+// Browser hanya mengizinkan suara setelah interaksi pengguna: klik di mana saja mengaktifkan ulang setelah reload.
+document.addEventListener("click", () => { if (SND.on) audioCtx(); }, true);
+function notify(msg, cls = "", sticky = false) {
+  const box = $("#notifs"); if (!box) return;
+  const el = document.createElement("div");
+  el.className = `notif ${cls}`;
+  el.innerHTML = `${esc(msg)}<span class="t">${hhmmss(Date.now() / 1000)}</span><button class="x" aria-label="Tutup">×</button>`;
+  el.querySelector(".x").onclick = () => el.remove();
+  box.prepend(el);
+  while (box.children.length > 4) box.lastChild.remove();
+  setTimeout(() => el.remove(), sticky ? 30000 : 10000);
+}
+function nurseAlert(s) {
+  if (!ME || !s) return;
+  const v = s.beds?.[0]; if (!v || !v.last_rx) return;
+  const ruang = s.settings?.ruang || "Ruang", d = v.data || {};
+  if (v.device === "offline") {
+    if (NKEY !== "OFFLINE") {
+      notify(`📡 ${ruang} · Bed ${v.bed}: alat offline, data tidak masuk lebih dari ${s.settings?.timeout_telemetri_s ?? 35} s. Alarm di alat tetap berjalan.`, "grey");
+      NKEY = "OFFLINE";
+    }
+    return;
+  }
+  const sev = d.severity; if (!sev) return;
+  if (sev === "NORMAL") {
+    if (NKEY && NKEY !== "NORMAL") notify(`✅ ${ruang} · Bed ${v.bed}: kondisi kembali normal.`, "");
+    NKEY = "NORMAL"; return;
+  }
+  const key = `${d.diagnosis}|${sev}`;
+  if (NKEY !== key) {
+    const sejak = hhmmss(s.now - (d.alarm_umur_s || 0));
+    notify(`🔔 ${ruang} · Bed ${v.bed}: ${DIAG_L(d.diagnosis)} (${sev}) sejak ${sejak}. Segera periksa pasien.`, sev === "BAHAYA" ? "crit" : "warn", true);
+    NKEY = key; SND.last = 0;
+  }
+}
+setInterval(() => {
+  if (!ME || !SND.on) return;
+  const v = SNAP?.beds?.[0], d = v?.data;
+  if (!v || v.device !== "online" || !d || !SOUND_EVERY[d.severity] || d.acked) return;
+  const now = Date.now() / 1000;
+  if (now - SND.last >= SOUND_EVERY[d.severity] && beep(SOUND_BEEPS[d.severity])) SND.last = now;
+}, 1000);
 
 /* ---------------- layout ---------------- */
 const NAV = {
   bedside: [["#/bed", "01", "Detail Bed"], ["#/setup", "02", "Setup & Target Infus"]],
   ward: [["#/ward", "03", "Dashboard Bangsal"], ["#/monitor", "04", "Monitoring Pasien"], ["#/alarms", "05", "Alarm & Riwayat"],
-         ["#/analytics", "06", "Analitik"], ["#/devices", "07", "Perangkat"], ["#/settings", "08", "Pengaturan"]],
+         ["#/analytics", "06", "Analitik"], ["#/devices", "07", "Perangkat"], ["#/console", "08", "Konsol Alat"], ["#/settings", "09", "Pengaturan"]],
 };
 function shell(active, inner) {
   const mode = ME.role === "bedside" ? "bedside" : "ward";
@@ -62,8 +127,8 @@ function shell(active, inner) {
     </aside>
     <main class="main">
       <div class="topbar">
-        <div><span class="eyebrow">${mode === "bedside" ? "Perawat Bed" : "Bangsal Melati · 1 alat InfuSense 2.0"}</span></div>
-        <div class="right"><span id="broker" class="small"></span>
+        <div><span class="eyebrow" id="ruangLbl">${mode === "bedside" ? "Perawat Bed" : esc(SNAP?.settings?.ruang || "Ruang") + " · 1 alat InfuSense 2.0"}</span></div>
+        <div class="right"><button class="snd" id="sndBtn" title="Bunyi peringatan di browser saat alat alarm (BAHAYA 3 bip tiap 4 s, WASPADA 1 bip tiap 12 s, berhenti saat di-ack)"></button><span id="broker" class="small"></span>
           <span class="small"><b>${esc(ME.name)}</b> · ${esc(ME.user)}</span>
           <button class="btn ghost sm" id="logout">Logout</button></div>
       </div>
@@ -73,10 +138,25 @@ function shell(active, inner) {
     </main></div>`;
 }
 function bindShell() {
-  $("#logout").onclick = async () => { await api("/api/logout", {method: "POST"}).catch(() => {}); ME = null; closeWS(); location.hash = "#/"; };
+  $("#logout").onclick = async () => { await api("/api/logout", {method: "POST"}).catch(() => {}); ME = null; NKEY = null; closeWS(); location.hash = "#/"; };
+  $("#sndBtn").onclick = () => {
+    SND.on = !SND.on;
+    try { localStorage.setItem("infusense_sound", SND.on ? "1" : "0"); } catch {}
+    if (SND.on) { audioCtx(); setTimeout(() => beep(1), 60); toast("Suara alarm pos perawat aktif."); }
+    sndLabel();
+  };
+  sndLabel();
+}
+function sndLabel() {
+  const b = $("#sndBtn"); if (!b) return;
+  const blocked = SND.on && SND.ctx && SND.ctx.state !== "running";
+  b.classList.toggle("on", SND.on);
+  b.textContent = SND.on ? (blocked ? "🔊 Suara: klik untuk izinkan" : "🔊 Suara alarm: aktif") : "🔇 Suara alarm: mati";
 }
 function updShell(s) {
   const b = $("#broker"); if (!b) return;
+  const rl = $("#ruangLbl"); if (rl && ME?.role === "ward") rl.textContent = `${s.settings?.ruang || "Ruang"} · 1 alat InfuSense 2.0`;
+  sndLabel();
   const last = Math.max(0, ...s.beds.map(x => x.last_rx || 0));
   const sim = s.beds.some(x => x.sim);
   b.innerHTML = sim ? `<span class="chip sim">MODE SIMULASI · replay dataset</span> · Update ${hhmmss(last || null)}`
@@ -118,11 +198,14 @@ function vitalsHTML(v) {
   else if (d.t_habis_menit == null) est = `<div class="big" style="font-size:22px">Tidak dapat dihitung</div><div class="sub">laju terlalu kecil / aliran berhenti</div>`;
   else est = `<div class="big">${num(d.t_habis_menit)}<small> menit</small></div><div class="sub">sisa ÷ laju tetesan (dihitung di ESP32)</div>`;
   const st = f.st;
+  const canAck = !f.stale && d.severity && d.severity !== "NORMAL" && !d.acked && !v.pending?.ack;
+  if (v.pending?.ack) chips.push(`<span class="chip warn">Ack menunggu konfirmasi…</span>`);
+  const ackBtn = canAck ? `<div style="margin-top:12px"><button class="btn crit sm" data-act="ack">🔕 Acknowledge alarm</button></div>` : "";
   return `<div class="vitals ${f.stale ? "stale" : ""}">
     <div class="card vital status-card k-${st.key}"><div class="lbl">Status · ${d.mode === "SIM" ? "prediksi model (simulasi)" : "hasil model ML di ESP32"}</div>
       <div class="big">${esc(st.label)}</div><div class="sub" style="color:inherit"><b>${esc(st.diag_label || "")}</b> ${esc(st.reason)}</div>
       ${st.extra ? `<div class="sub">${esc(st.extra)}</div>` : ""}
-      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${chips.join("")}</div></div>
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">${chips.join("")}</div>${ackBtn}</div>
     <div class="card vital"><div class="lbl">Sisa cairan <span class="muted">(load cell, termasuk botol ±15 g)</span></div>${sisaBig}</div>
     <div class="card vital"><div class="lbl">Laju aktual</div>${lajuBig}<div class="sub">${lajuSub}</div></div>
     <div class="card vital"><div class="lbl">Estimasi waktu habis</div>${est}</div>
@@ -185,7 +268,7 @@ function noteHTML(v) {
 }
 function bindAlarm(root, n) {
   root.addEventListener("click", async e => {
-    if (e.target.id === "ackBtn") {
+    if (e.target.id === "ackBtn" || e.target.closest('[data-act="ack"]')) {
       try { toast((await api(`/api/bed/${n}/ack`, {method: "POST"})).msg); } catch (err) { toast(err.message); }
     }
     if (e.target.id === "noteBtn") {
@@ -323,8 +406,15 @@ function pageSetup() {
         </div>
         <div class="card"><h3>Ganti kantong baru</h3><p class="small muted" style="margin-top:0">Alat me-reset total cairan masuk dan masuk mode "Menyiapkan" ${META.fw.INIT_S} dtk. Lakukan setelah botol baru terpasang di load cell.</p>
           <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap"><button class="btn ocean" id="bagBtn">Ganti kantong baru</button><span id="bagState"></span></div></div>
+        <div class="card"><h3>Nama ruang</h3><p class="small muted" style="margin-top:0">Dipakai di notifikasi pos perawat, mis. "Ruang Rawat Inap 1 · Bed 1: Lambat / oklusi (BAHAYA)".</p>
+          <div class="cliform"><input id="ruangIn" maxlength="60" placeholder="Ruang Rawat Inap 1"><button class="btn ocean" id="ruangBtn">Simpan</button></div></div>
         <div id="tlog"></div>`);
       bindShell();
+      $("#ruangIn").value = SNAP?.settings?.ruang || "";
+      $("#ruangBtn").onclick = async () => {
+        try { const r = await api("/api/ruang", {method: "POST", body: {ruang: $("#ruangIn").value}}); toast(`Nama ruang: ${r.ruang}`); }
+        catch (e) { toast(e.message); }
+      };
       $("#tgtBtn").onclick = async () => {
         const v = parseFloat($("#tgtIn").value);
         if (!isFinite(v) || v < 10 || v > 500) { $("#tgtErr").textContent = "Target harus angka 10–500 mL/jam (tidak dikirim)."; return; }
@@ -542,6 +632,59 @@ function pageDevices() {
   };
 }
 
+/* ---------------- Konsol alat (jarak jauh lewat MQTT topik debug/cmd) ---------------- */
+function pageConsole() {
+  const n = 1;
+  return {
+    mount(el) {
+      el.innerHTML = shell("#/console", `<div class="page-h"><h1>Konsol Alat · Bed ${n}</h1></div>
+        <div class="banner info">Perintah dikirim lewat MQTT dan dijalankan ESP32 persis seperti mengetik di Serial Monitor. Berguna saat alat tidak tersambung USB (mis. ditenagai powerbank). Semua baris tersimpan di logs/console_live_YYYYMMDD.csv.</div>
+        <div id="cstate"></div>
+        <div class="card"><div class="clibar">
+          ${[["RAW on/off", "r"], ["Status", "s"], ["Bantuan", "h"], ["Kembali ke model", "m"], ["Ack", "k"]].map(([l, c]) => `<button class="btn ghost sm" data-cli="${c}">${l}</button>`).join("")}</div>
+          <form class="cliform" id="cliForm"><input id="cliIn" maxlength="31" placeholder="mis. r, s, 0-4, m, t, c550" autocomplete="off"><button class="btn" type="submit">Kirim</button></form>
+          <p class="small muted" style="margin:10px 0 0">Hati-hati: <b>t</b> (tare) dan <b>c&lt;gram&gt;</b> (kalibrasi) mengubah kalibrasi load cell yang tersimpan di alat.</p></div>
+        <div id="cmet"></div>
+        <div class="card"><h3>ADC sensor tetes (3 menit terakhir)</h3><div id="cchart"><div class="empty">Belum ada data RAW. Tekan "RAW on/off" (ESP32 harus online).</div></div>
+          <div class="legend"><span><i style="background:#17957C"></i>adc_max (lonjakan per detik)</span><span><i style="background:#0A5E7D"></i>baseline</span><span><i style="background:#F59E0B"></i>ambang tetes (baseline + thr)</span></div></div>
+        <div class="card"><h3>Log konsol (40 baris terakhir)</h3><pre class="console" id="clog">(kosong)</pre></div>`);
+      bindShell();
+      const send = async cmd => {
+        try { toast((await api(`/api/bed/${n}/cli`, {method: "POST", body: {cmd}})).msg); this.load(); } catch (e) { toast(e.message); }
+      };
+      el.querySelectorAll("[data-cli]").forEach(b => b.onclick = () => send(b.dataset.cli));
+      $("#cliForm").onsubmit = e => { e.preventDefault(); const c = $("#cliIn").value.trim(); if (c) { send(c); $("#cliIn").value = ""; } };
+      this.load(); this.t = setInterval(() => this.load(), 1000);
+      if (SNAP) updShell(SNAP);
+    },
+    async load() {
+      let r; try { r = await api(`/api/bed/${n}/console`); } catch (e) { $("#cstate").innerHTML = `<div class="banner crit">${esc(e.message)}</div>`; return; }
+      $("#cstate").innerHTML = !r.live ? `<div class="banner warn">Konsol hanya untuk mode Live (alat asli). Mode simulasi sedang aktif di Pengaturan.</div>`
+        : !r.broker ? `<div class="banner crit">Broker MQTT terputus: perintah belum bisa dikirim.</div>` : "";
+      const raw = r.raw || [];
+      if (raw.length) {
+        const x = raw[raw.length - 1], lon = x.adc_max - x.base;
+        const warn = x.base < 100 || x.base > 3900 ? `<div class="banner warn" style="margin-top:12px">Baseline di luar rentang wajar: posisi IR perlu dicek (jenuh atau tidak menerima cahaya).</div>` : "";
+        $("#cmet").innerHTML = `<div class="card"><div class="kv" style="grid-template-columns:repeat(5,1fr)">
+          <div><span>Baseline ADC (ideal 300–450)</span><b>${num(x.base)}</b></div>
+          <div><span>Lonjakan maks (1 s)</span><b>+${num(lon)}</b></div>
+          <div><span>Tetes/s (tetes bila > +${x.thr})</span><b>${x.tetes_s}</b></div>
+          <div><span>Berat</span><b>${num(x.berat_g, 1)} g</b></div>
+          <div><span>HX711</span><b>${x.hx_ok ? "ok" : "TIDAK MERESPONS"}</b></div></div>${warn}
+          <p class="small muted" style="margin:10px 0 0">Baris RAW terakhir ${hhmmss(x.t)}.</p></div>`;
+        const pts = k => raw.map(p => ({x: p.t, y: k === "ambang" ? p.base + p.thr : p[k]}));
+        $("#cchart").innerHTML = chartSVG([{points: pts("adc_max"), color: "#17957C"}, {points: pts("base"), color: "#0A5E7D"},
+          {points: pts("ambang"), color: "#F59E0B", dash: true}], {unit: "ADC", h: 220});
+      } else $("#cmet").innerHTML = "";
+      const log = $("#clog"), atBottom = log.scrollTop + log.clientHeight >= log.scrollHeight - 8;
+      log.textContent = (r.lines || []).map(l => `${hhmmss(l.t)}  ${l.line}`).join("\n") || "(kosong)";
+      if (atBottom) log.scrollTop = log.scrollHeight;
+    },
+    update(s) { updShell(s); },
+    unmount() { clearInterval(this.t); },
+  };
+}
+
 /* ---------------- S13 Pengaturan ---------------- */
 function pageSettings() {
   return {
@@ -553,6 +696,7 @@ function pageSettings() {
       $("#body").innerHTML = `<div class="grid2"><div class="card"><h3>Dashboard</h3><div style="display:flex;flex-direction:column;gap:14px">
         <div class="field"><label>Sumber data</label><select data-k="mode_simulasi"><option value="0" ${+s.mode_simulasi ? "" : "selected"}>Live — MQTT dari alat</option><option value="1" ${+s.mode_simulasi ? "selected" : ""}>Simulasi — replay dataset rekaman</option></select>
           <span class="small muted">Simulasi memutar ulang data/dataset_clean.csv dengan model yang sama dengan firmware. ${r.sim?.ok ? `Dataset: ${r.sim.total} jendela.` : `<b>Dataset/model tidak ditemukan:</b> ${esc(r.sim?.err || "")}`}</span></div>
+        <div class="field"><label>Nama ruang <span class="muted">(notifikasi pos perawat)</span></label><input data-k="ruang" type="text" maxlength="60" value="${esc(s.ruang || "")}"></div>
         ${f("sim_interval_s", "Kecepatan simulasi", "detik per jendela 10 s", 2, "2 = 5x lebih cepat dari waktu nyata.")}
         ${f("timeout_telemetri_s", "Timeout data basi / offline", "detik", 35, "Alat mengirim data tiap 10 s; lebih dari nilai ini tanpa data ditampilkan Offline.")}
         ${f("timeout_konfirmasi_s", "Timeout konfirmasi command", "detik", 25, "Ack/target/kantong baru dikonfirmasi lewat data berikutnya (maks. 10 s).")}
@@ -631,7 +775,7 @@ async function route() {
     else { if (h !== "#/bed") { location.hash = "#/bed"; return; } page = pageBed(ME.bed, false); }
   } else {
     if ((m = h.match(/^#\/bed\/(1)$/))) page = pageBed(+m[1], true);
-    else page = ({"#/ward": pageWard, "#/monitor": pageMonitor, "#/alarms": pageAlarms, "#/analytics": pageAnalytics, "#/devices": pageDevices, "#/settings": pageSettings}[h] || (() => { location.hash = "#/ward"; return null; }))();
+    else page = ({"#/ward": pageWard, "#/monitor": pageMonitor, "#/alarms": pageAlarms, "#/analytics": pageAnalytics, "#/devices": pageDevices, "#/console": pageConsole, "#/settings": pageSettings}[h] || (() => { location.hash = "#/ward"; return null; }))();
     if (!page) return;
   }
   page.mount(el);

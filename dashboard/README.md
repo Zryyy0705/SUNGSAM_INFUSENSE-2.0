@@ -9,9 +9,8 @@ dashboard hanya menampilkan, mencatat, dan mengirim perintah.
 ```powershell
 cd "C:\Users\fahri\OneDrive\InstitutTeknologiBandung\Kegiatan\SUNGSAM\infusense-firmware\infusense-firmware\dashboard"
 python -m venv .venv
-.venv\Scripts\activate
-pip install -r requirements.txt
-streamlit run app.py
+.venv\Scripts\python -m pip install -r requirements.txt
+.venv\Scripts\python -m streamlit run app.py
 ```
 
 Browser terbuka di http://localhost:8501. Kalau OneDrive mengganggu folder `.venv`, buat venv di luar
@@ -33,6 +32,12 @@ OneDrive (misalnya `python -m venv C:\venv\infusense-dash`) lalu aktifkan dari s
   perubahan diagnosis, eskalasi, perintah).
 - **Setup & target**: data infus bed 1 dan pengiriman target ml/jam ke alat.
 - **Pengaturan & mode**: pilih Live (MQTT) atau Simulasi.
+- **Konsol alat** (perawat ruangan): perintah konsol ke ESP32 lewat MQTT (`{"cli":"r"}` dan lainnya), metrik RAW
+  (baseline ADC, lonjakan, tetes/s, berat, HX711), grafik ADC 3 menit terakhir, dan 40 baris log terakhir.
+- **Notifikasi pos perawat**: notifikasi "Ruang ... · Bed 1: kondisi (tingkat) sejak jam" saat kondisi berubah,
+  alat offline, atau kembali normal. Suara: BAHAYA 3 bip tiap 4 s, WASPADA 1 bip tiap 12 s, berhenti setelah ack.
+  Aktifkan lewat sakelar "Suara alarm pos perawat" di sidebar (wajib sekali karena kebijakan autoplay browser).
+  Nama ruang diatur di Setup & target.
 
 ## MQTT (sama dengan firmware `include/config.h`)
 
@@ -41,7 +46,8 @@ OneDrive (misalnya `python -m venv C:\venv\infusense-dash`) lalu aktifkan dari s
 | `infusense-sungsam/infus/bed/1/data` | alat → dashboard, tiap 10 s |
 | `infusense-sungsam/infus/bed/1/status` | alat → dashboard, retained `online`/`offline` |
 | `infusense-sungsam/infus/eskalasi` | alat → dashboard |
-| `infusense-sungsam/infus/bed/1/cmd` | dashboard → alat: `{"ack":true}`, `{"kantong_baru":true}`, `{"target_ml_jam":N}` |
+| `infusense-sungsam/infus/bed/1/cmd` | dashboard → alat: `{"ack":true}`, `{"kantong_baru":true}`, `{"target_ml_jam":N}`, `{"cli":"r"}` |
+| `infusense-sungsam/infus/bed/1/debug` | alat → dashboard: baris konsol |
 
 Broker `broker.hivemq.com:1883`. Bisa diganti lewat environment variable `INFUSENSE_BROKER`,
 `INFUSENSE_PORT`, `INFUSENSE_PREFIX`. Alat dianggap offline bila tidak ada data > 35 s atau status
@@ -59,6 +65,8 @@ hanya untuk tampilan. Mode berlaku untuk semua tab browser yang membuka dashboar
 
 Setiap pesan data disimpan ke `logs/telemetry_live_YYYYMMDD.csv` (mode live) atau
 `logs/telemetry_sim_YYYYMMDD.csv` (mode simulasi).
+Setiap baris konsol dari topik `infusense-sungsam/infus/bed/1/debug` (RAW, STATUS, EVT) disimpan ke
+`logs/console_live_YYYYMMDD.csv`; log ini dipakai untuk menghitung waktu respons pada pengujian.
 
 ## Struktur
 

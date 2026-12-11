@@ -11,6 +11,8 @@ TOPIC_PREFIX = os.getenv("INFUSENSE_PREFIX", "infusense-sungsam")
 MQTT_CLIENT_ID = os.getenv("INFUSENSE_CLIENT_ID", f"infusense-sungsam-dashboard-{os.getpid()}")
 
 DB_PATH = os.getenv("INFUSENSE_DB", str(BASE_DIR / "infusense.db"))
+# Log konsol alat (topik debug): satu file CSV per hari
+LOG_DIR = Path(os.getenv("INFUSENSE_LOG_DIR", str(BASE_DIR / "logs")))
 
 # Stage 3: satu alat fisik (BED_ID 1 di firmware)
 BEDS = (1,)
@@ -41,6 +43,7 @@ DEFAULT_SETTINGS = {
     "label_simulasi": 1,
     "mode_simulasi": 0,            # 0 = live MQTT, 1 = replay dataset
     "sim_interval_s": 2,
+    "ruang": "Ruang Rawat Inap 1",  # nama ruang di notifikasi pos perawat
 }
 
 # Akun demo (password disimpan sebagai hash di DB saat seed)

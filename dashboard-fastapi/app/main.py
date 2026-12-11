@@ -200,6 +200,41 @@ async def note(n: int, body: dict, s=Depends(session)):
     return {"ok": True}
 
 
+# ---------------- konsol alat (jarak jauh lewat MQTT) ----------------
+@app.get("/api/bed/{n}/console")
+async def console(n: int, s=Depends(ward_only)):
+    check_bed(s, n)
+    lines, raw = store.console_view(40)
+    return {"lines": [{"t": t, "line": l} for t, l in lines], "raw": raw,
+            "live": not int(db.get_settings().get("mode_simulasi", 0)), "broker": store.broker_connected}
+
+
+@app.post("/api/bed/{n}/cli")
+async def cli(n: int, body: dict, s=Depends(ward_only)):
+    check_bed(s, n)
+    cmd = str(body.get("cmd") or "").strip()
+    if not cmd:
+        raise HTTPException(422, "Perintah kosong.")
+    if len(cmd) > 31 or not all(32 <= ord(ch) < 127 for ch in cmd):
+        raise HTTPException(422, "Perintah maks. 31 karakter ASCII (mis. r, s, 0-4, m, t, c550).")
+    ok, msg = store.send_cli(n, cmd, s["user"])
+    if not ok:
+        raise HTTPException(409, msg)
+    return {"ok": True, "msg": msg}
+
+
+# ---------------- nama ruang (notifikasi pos perawat) ----------------
+@app.post("/api/ruang")
+async def set_ruang(body: dict, s=Depends(session)):
+    r = " ".join(str(body.get("ruang") or "").split())[:60]
+    if not r:
+        raise HTTPException(422, "Nama ruang tidak boleh kosong.")
+    db.set_setting("ruang", r)
+    db.audit(s["user"], "ruang", r)
+    store._notify()
+    return {"ok": True, "ruang": r}
+
+
 # ---------------- fitur model ----------------
 @app.get("/api/bed/{n}/features")
 async def features(n: int, limit: int = 180, s=Depends(session)):
@@ -306,6 +341,12 @@ async def post_settings(body: dict, s=Depends(ward_only)):
     limits = {"timeout_telemetri_s": (15, 300), "timeout_konfirmasi_s": (10, 120), "idle_logout_min": (1, 480),
               "kapasitas_1": (50, 5000), "label_simulasi": (0, 1), "mode_simulasi": (0, 1), "sim_interval_s": (0.2, 10)}
     for k, v in body.items():
+        if k == "ruang":
+            r = " ".join(str(v or "").split())[:60]
+            if not r:
+                raise HTTPException(422, "Nama ruang tidak boleh kosong.")
+            db.set_setting("ruang", r)
+            continue
         if k in limits:
             lo, hi = limits[k]
             try:

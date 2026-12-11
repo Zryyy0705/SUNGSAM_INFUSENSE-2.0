@@ -11,7 +11,7 @@ membuat keputusan alarm sendiri.
 
 ## Menjalankan (Windows, PowerShell)
 ```
-cd "C:\Users\fahri\OneDrive\InstitutTeknologiBandung\Kegiatan\SUNGSAM\dashboard-stage3"
+cd dashboard-fastapi
 python -m venv .venv
 .venv\Scripts\python -m pip install -r requirements.txt
 .venv\Scripts\python -m uvicorn app.main:app --port 8000

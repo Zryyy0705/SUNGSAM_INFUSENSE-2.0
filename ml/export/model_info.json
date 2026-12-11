@@ -1,0 +1,33 @@
+{
+  "model": "LogisticRegression",
+  "class": "Eloquent::ML::Port::LogisticRegression",
+  "features": [
+    "drip_interval_mean",
+    "drip_interval_cv",
+    "drip_count",
+    "flow_drip",
+    "weight_slope",
+    "flow_ratio",
+    "weight_remaining"
+  ],
+  "labels": [
+    "Normal",
+    "LambatOklusi",
+    "TerlaluCepat",
+    "Tersendat",
+    "HampirHabis"
+  ],
+  "weight_clip_g": 200.0,
+  "train_rows": 266,
+  "sessions": 15,
+  "loso_metrics": {
+    "accuracy": 0.8571,
+    "balanced_acc": 0.8562,
+    "precision_macro": 0.8668,
+    "recall_macro": 0.8562,
+    "f1_macro": 0.8482,
+    "f1_weighted": 0.8484,
+    "worst_session_acc": 0.1667,
+    "cv_time_s": 0.0689
+  }
+}

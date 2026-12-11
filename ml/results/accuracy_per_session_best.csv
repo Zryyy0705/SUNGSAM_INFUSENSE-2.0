@@ -1,0 +1,16 @@
+sesi,label,akurasi
+S001,Normal,1.0
+S002,LambatOklusi,0.9444444444444444
+S003,TerlaluCepat,1.0
+S004,Tersendat,0.16666666666666666
+S006,Normal,1.0
+S007,Normal,1.0
+S008,LambatOklusi,0.7647058823529411
+S009,LambatOklusi,1.0
+S010,TerlaluCepat,1.0
+S011,TerlaluCepat,1.0
+S012,Tersendat,0.5882352941176471
+S013,Tersendat,0.6666666666666666
+S014,HampirHabis,1.0
+S015,HampirHabis,0.7222222222222222
+S016,HampirHabis,1.0
